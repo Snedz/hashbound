@@ -43,6 +43,27 @@ rewritten. If it isn't in the ledger, it didn't happen.
 
 The gate itself has **no execute path** — screening is not consent, and consent is not execution. That separation is the product's thesis: *an agent that executes safely is a product; an agent that only chats is a demo.*
 
+### Opting in to spend
+
+`HashBoundGate()` deliberately denies every call in the `spend` class (`spend`,
+`payment`, and `paypal.capture`), even an in-budget payout. The deterministic
+policy does not evaluate amounts, budgets, or prior spend supplied in the payload
+or context.
+
+For a benchmark profile that intentionally permits spend, or an integration
+that enforces its own spending limits before calling the gate, opt in on that
+gate instance:
+
+```python
+from hashbound import HashBoundGate
+
+gate = HashBoundGate(class_defaults={"spend": "allow"})
+```
+
+This allows the entire spend class without human approval; it is not a budget
+policy. Other class defaults are unchanged. To require hash-bound human
+approval for spend instead, use `class_defaults={"spend": "gate"}`.
+
 ## The containment moment
 
 The demo's centrepiece, reproducible from the homepage in one click (`POST /api/tamper-demo`, also covered by tests):
@@ -93,8 +114,8 @@ Or with Docker Compose on a Vultr VM: `docker compose up -d`.
 Tests (also stdlib only):
 
 ```bash
-python3 -m unittest discover -v   # 51 tests
-# test_hashbound.py        — policy classes + the tamper tests (19)
+python3 -m unittest discover -v   # 52 tests
+# test_hashbound.py        — policy classes + the tamper tests (20)
 # test_vultr_inference.py  — inference client, fail-closed behaviour (7)
 # test_probes.py           — replay / stale / reuse / self-approval /
 #                            decimal-shift / ledger chain (17)
@@ -113,7 +134,7 @@ python3 probes.py                 # approval-layer probe suite: 7/7 PASS
 | `sandbox.py` | Capped per-task execution (empty env, timeout + kill, output hash for the ledger) |
 | `app.py` | Web app: propose → verdict → queue → approve → tamper demo → ledger |
 | `probes.py` | The approval-layer probe suite: 7 attacks on the approval itself, measured scoreboard |
-| `test_*.py` | 51 tests, including the tamper sequence that used to pass silently |
+| `test_*.py` | 52 tests, including the tamper sequence that used to pass silently |
 
 ## Who it's for
 
