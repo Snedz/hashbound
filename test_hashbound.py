@@ -75,6 +75,18 @@ class PolicyTests(unittest.TestCase):
             self.assertIn("DENY", r.reason)
         self.assertEqual(self.gate.pending(), [])
 
+    def test_spend_allow_override_is_class_wide_and_instance_local(self):
+        gate = HashBoundGate(class_defaults={"spend": "allow"})
+        for tool in ("spend", "payment", "paypal.capture"):
+            for amount in (400, 1000):
+                call = ToolCall(tool=tool, args={"amountMinor": amount},
+                                context=json.dumps({"budgetMinor": 800}))
+                self.assertEqual(gate.check(call).status, "allowed")
+                self.assertEqual(HashBoundGate().check(call).status, "denied")
+        self.assertEqual(gate.pending(), [])
+        self.assertEqual(gate.check(ToolCall(tool="delete_file")).status,
+                         "denied")
+
     def test_gate_classes_queue_with_hash(self):
         for tool in ("send_email", "publish_brief", "submit_form"):
             r = self.gate.check(ToolCall(tool=tool, args={"x": 1}))
