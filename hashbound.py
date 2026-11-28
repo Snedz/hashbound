@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from decision_layer import ToolCall
-from harbor_record import Recorder, policy_digest
+from harbor_record import Recorder, action_hash, policy_digest
 
 HASHBOUND_VERSION = "0.1.0"
 
@@ -172,6 +172,10 @@ def _harbor_action(tool: str, args: dict):
     for key in ("unitDecimals", "paymentId", "refundOf"):
         if key in args:
             action[key] = args[key]
+    try:
+        action_hash(action)
+    except ValueError:
+        return None
     return action
 
 

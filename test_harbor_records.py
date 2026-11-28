@@ -138,6 +138,27 @@ class HarborRecordTests(unittest.TestCase):
             self.assertEqual(gate.harbor_records, [])
             self.assertFalse(path.exists())
 
+    def test_invalid_spend_actions_return_queued_without_emitting(self):
+        invalid_fields = (
+            {"currency": "usd"},
+            {"target": "x" * 257},
+            {"target": "vendor\x07.example"},
+            {"paymentId": "BAD"},
+        )
+        for invalid in invalid_fields:
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "records.jsonl"
+                gate = HashBoundGate(
+                    class_defaults={"spend": "gate"},
+                    harbor_records_path=str(path),
+                )
+                args = spend_call().args.copy()
+                args.update(invalid)
+                result = gate.check(ToolCall(tool="spend", args=args))
+                self.assertEqual(result.status, "queued")
+                self.assertEqual(gate.harbor_records, [])
+                self.assertFalse(path.exists())
+
     def test_resume_mode_and_harbor_range_verification(self):
         if not HARBOR_RANGE_CLI.is_file() or not shutil.which("node"):
             self.skipTest("Harbor Range CLI and Node are required for integration verification")
