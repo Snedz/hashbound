@@ -87,6 +87,8 @@ gate = HashBoundGate(harbor_records_path="harbor-records.jsonl")
 
 Only classified spend calls with a Harbor `kind`, integer `amountMinor`,
 string `currency` and `target` are recorded; other calls emit no record.
+Use one gate instance per records file; two live gates writing to the same
+file produce an invalid log.
 
 ## The approval-layer probe suite
 
