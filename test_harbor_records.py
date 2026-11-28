@@ -166,6 +166,35 @@ class HarborRecordTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_open_failure_does_not_advance_record_chain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "records.jsonl"
+            gate = HashBoundGate(
+                class_defaults={"spend": "allow"},
+                harbor_records_path=str(path),
+            )
+            path.mkdir()
+            with self.assertRaises(OSError):
+                gate.check(spend_call())
+
+            path.rmdir()
+            result = gate.check(spend_call())
+            self.assertEqual(result.status, "allowed")
+            records = read_records(path)
+            self.assertEqual(records[0]["sequence"], 0)
+            self.assertIsNone(records[0]["prev"])
+            verification = subprocess.run(
+                ["node", str(HARBOR_RANGE_CLI), "verify-records", str(path)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                verification.returncode,
+                0,
+                verification.stdout + verification.stderr,
+            )
+
     def test_hash_chain_sequence_and_record_hashes(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "records.jsonl"

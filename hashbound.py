@@ -289,14 +289,14 @@ class HashBoundGate:
         action = _harbor_action(call.tool, call.args)
         if action is None:
             return
-        line = self._harbor_recorder.record(
-            action, decision, reason, approval=approval)
         fd = os.open(
             self.harbor_records_path,
             os.O_WRONLY | os.O_CREAT | os.O_APPEND,
             0o600,
         )
         with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            line = self._harbor_recorder.record(
+                action, decision, reason, approval=approval)
             fh.write(line)
         self.harbor_records.append(line)
 
