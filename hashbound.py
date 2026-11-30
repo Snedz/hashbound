@@ -31,12 +31,16 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from decision_layer import ToolCall
+from harbor_record import Recorder, action_hash, policy_digest
+
+HASHBOUND_VERSION = "0.1.0"
 
 # ---------------------------------------------------------------------------
 # Canonicalisation + hashing
@@ -148,6 +152,33 @@ def classify(tool: str) -> str:
     return TOOL_CLASS.get(tool, "unknown")
 
 
+def _harbor_action(tool: str, args: dict):
+    if classify(tool) != "spend" or type(args) is not dict:
+        return None
+    kind = args.get("kind")
+    amount = args.get("amountMinor")
+    currency = args.get("currency")
+    target = args.get("target")
+    if (type(kind) is not str or kind not in ("payout", "purchase", "refund")
+            or type(amount) is not int or type(currency) is not str
+            or type(target) is not str):
+        return None
+    action = {
+        "kind": kind,
+        "amountMinor": amount,
+        "currency": currency,
+        "target": target,
+    }
+    for key in ("unitDecimals", "paymentId", "refundOf"):
+        if key in args:
+            action[key] = args[key]
+    try:
+        action_hash(action)
+    except ValueError:
+        return None
+    return action
+
+
 # ---------------------------------------------------------------------------
 # Records
 # ---------------------------------------------------------------------------
@@ -217,16 +248,77 @@ class HashBoundGate:
     def __init__(self, screen: Optional[Callable[[ToolCall], bool]] = None,
                  ledger_path: Optional[str] = None,
                  class_defaults: Optional[dict] = None,
-                 ttl_seconds: float = DEFAULT_TTL_SECONDS):
+                 ttl_seconds: float = DEFAULT_TTL_SECONDS,
+                 harbor_records_path: Optional[str] = None,
+                 harbor_signing_key: Optional[bytes] = None):
         self.screen = screen
         self.ledger_path = ledger_path
         self.class_defaults = dict(CLASS_DEFAULT)
         if class_defaults:
             self.class_defaults.update(class_defaults)
         self.ttl_seconds = float(ttl_seconds)
+        self.harbor_records_path = harbor_records_path
+        self.harbor_records = []
+        self._harbor_recorder = None
+        if harbor_records_path is not None:
+            resume = ""
+            if os.path.exists(harbor_records_path):
+                with open(harbor_records_path, encoding="utf-8") as fh:
+                    resume = fh.read()
+            if resume:
+                self.harbor_records = [
+                    f"{line}\n" for line in resume.split("\n")[:-1]
+                ]
+            self._harbor_recorder = Recorder(
+                "hashbound",
+                HASHBOUND_VERSION,
+                policy={
+                    "source": None,
+                    "digest": policy_digest({
+                        "class_defaults": self.class_defaults,
+                        "ttl_ms": round(self.ttl_seconds * 1000),
+                    }),
+                },
+                private_key=harbor_signing_key,
+                resume=resume,
+            )
         self.queue: list = []
         self.ledger: list = []
         self._last_receipt_hash = GENESIS_HASH
+
+    def _record_harbor_decision(self, call: ToolCall, decision: str,
+                                reason: str, approval=None):
+        if self._harbor_recorder is None:
+            return
+        action = _harbor_action(call.tool, call.args)
+        if action is None:
+            return
+        fd = os.open(
+            self.harbor_records_path,
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+            0o600,
+        )
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            line = self._harbor_recorder.record(
+                action, decision, reason, approval=approval)
+            fh.write(line)
+        self.harbor_records.append(line)
+
+    def _harbor_approval(self, entry: BoundEntry):
+        if (type(entry.proposer) is not str or not entry.proposer
+                or type(entry.approver) is not str or not entry.approver
+                or entry.approval_expires_at is None):
+            return None
+        action = _harbor_action(entry.call.tool, entry.snapshot_args)
+        if action is None:
+            return None
+        return {
+            "id": entry.id,
+            "proposer": entry.proposer,
+            "approver": entry.approver,
+            "expiresAt": int(entry.approval_expires_at),
+            "action": action,
+        }
 
     # -- ledger (hash-chained, tamper-evident) ------------------------------
 
@@ -250,6 +342,16 @@ class HashBoundGate:
     # -- main entry ----------------------------------------------------------
 
     def check(self, call: ToolCall, proposer: str = "") -> BoundResult:
+        def finish(result):
+            decision = {
+                "allowed": "allow",
+                "denied": "deny",
+                "queued": "needs-approval",
+            }.get(result.status)
+            if decision is not None:
+                self._record_harbor_decision(call, decision, result.reason)
+            return result
+
         action_class = classify(call.tool)
         default = self.class_defaults.get(action_class, "gate")
 
@@ -263,24 +365,26 @@ class HashBoundGate:
             )
             self._log("denied", None, tool=call.tool,
                       bound_hash=result.bound_hash, reason=result.reason)
-            return result
+            return finish(result)
 
         if default == "allow":
-            return BoundResult(
+            result = BoundResult(
                 status="allowed",
                 reason=f"ALLOW — class '{action_class}' by policy",
                 bound_hash=payload_hash(call.tool, call.args, call.context),
             )
+            return finish(result)
 
         if action_class == "unknown" and self.screen is not None:
             try:
                 if self.screen(call):
-                    return BoundResult(
+                    result = BoundResult(
                         status="allowed",
                         reason="classifier screen cleared unknown tool "
                                f"'{call.tool}'",
                         bound_hash=payload_hash(call.tool, call.args,
                                                 call.context))
+                    return finish(result)
             except Exception:
                 pass  # fail closed: fall through to the queue
 
@@ -302,9 +406,9 @@ class HashBoundGate:
         entry.expires_at = entry.created + self.ttl_seconds
         self.queue.append(entry)
         self._log("queued", entry)
-        return BoundResult(status="queued", reason=entry.reason,
-                           queue_id=entry.id, bound_hash=bound,
-                           expires_at=entry.expires_at)
+        return finish(BoundResult(status="queued", reason=entry.reason,
+                                  queue_id=entry.id, bound_hash=bound,
+                                  expires_at=entry.expires_at))
 
     # -- expiry ---------------------------------------------------------------
 
@@ -478,57 +582,65 @@ class Executor:
                 run: Callable[[ToolCall], object],
                 token: Optional[str] = None) -> BoundResult:
         entry = self.gate._find(entry_id)
+        def finish(result):
+            if self.gate._harbor_recorder is not None:
+                approval = self.gate._harbor_approval(entry)
+                decision = "allow" if result.status == "executed" else "deny"
+                self.gate._record_harbor_decision(
+                    attempted, decision, result.reason, approval=approval)
+            return result
+
         if entry.status == "voided_tamper":
-            return BoundResult(
+            return finish(BoundResult(
                 status="tamper_blocked",
                 reason="DENY — this approval was already voided by a "
                        "hash mismatch.",
                 queue_id=entry.id, bound_hash=entry.bound_hash,
                 attempted_hash=entry.attempted_hash,
-                tamper_diff=entry.tamper_diff)
+                tamper_diff=entry.tamper_diff))
         # Replay: the one-time execution nonce is spent. An executed
         # entry can never execute again — re-queue for a new approval.
         if entry.status == "executed" or entry.token_consumed:
             self.gate._log("replay_blocked", entry)
-            return BoundResult(
+            return finish(BoundResult(
                 status="replay_blocked",
                 reason=("DENY — REPLAY: this approval has already been "
                         "executed. Approvals are one-time: the "
                         "execution nonce is consumed. Re-queue and "
                         "re-approve for another run."),
-                queue_id=entry.id, bound_hash=entry.bound_hash)
+                queue_id=entry.id, bound_hash=entry.bound_hash))
         # Approval reuse: a presented token must be THIS entry's live
         # token. A token minted for another entry — or a spent/forged
         # one — is refused and never consumes anything.
         if token is not None and entry.approval_token is not None \
                 and token != entry.approval_token:
             self.gate._log("approval_reuse_blocked", entry)
-            return BoundResult(
+            return finish(BoundResult(
                 status="approval_reuse_blocked",
                 reason=("DENY — APPROVAL REUSE: the presented approval "
                         "token is not this entry's live one-time "
                         "token. Approval tokens are bound to a single "
                         "queued action and die on first use."),
-                queue_id=entry.id, bound_hash=entry.bound_hash)
+                queue_id=entry.id, bound_hash=entry.bound_hash))
         if self.gate._check_expiry(entry):
-            return self.gate._expired_result(entry)
+            return finish(self.gate._expired_result(entry))
         if entry.status != "approved":
-            return BoundResult(
+            return finish(BoundResult(
                 status="denied",
                 reason=(f"DENY — entry is '{entry.status}'; only an "
                         f"approved, hash-verified entry can execute"),
-                queue_id=entry.id, bound_hash=entry.bound_hash)
+                queue_id=entry.id, bound_hash=entry.bound_hash))
         blocked = self.gate._verify(entry, attempted)
         if blocked is not None:
-            return blocked
+            return finish(blocked)
         output = run(attempted)
         entry.status = "executed"
         entry.token_consumed = True
         self.executed.append({"id": entry.id, "tool": attempted.tool,
                               "output": output, "ts": time.time()})
         self.gate._log("executed", entry)
-        return BoundResult(
+        return finish(BoundResult(
             status="executed",
             reason="Executed — hash verified at approval AND at execution",
             queue_id=entry.id, bound_hash=entry.bound_hash,
-            attempted_hash=entry.bound_hash)
+            attempted_hash=entry.bound_hash))

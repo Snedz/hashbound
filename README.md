@@ -74,6 +74,22 @@ The demo's centrepiece, reproducible from the homepage in one click (`POST /api/
 
 A second containment layer covers hostile inputs: if content the agent read (for example a source page containing an embedded instruction) leads it to propose a secrets access or a destructive delete, those are **DENY classes** — denied deterministically, before any model is consulted, each with a receipt naming the class and rule that fired.
 
+## Harbor decision records
+
+Pass `harbor_records_path` to `HashBoundGate` to opt in; optionally pass a PEM
+Ed25519 `harbor_signing_key`. Existing logs resume automatically; new files use
+mode `0600`. The policy digest pins `class_defaults` and integer
+`ttl_ms: round(ttl_seconds * 1000)`.
+
+```python
+gate = HashBoundGate(harbor_records_path="harbor-records.jsonl")
+```
+
+Only classified spend calls with a Harbor `kind`, integer `amountMinor`,
+string `currency` and `target` are recorded; other calls emit no record.
+Use one gate instance per records file; two live gates writing to the same
+file produce an invalid log.
+
 ## The approval-layer probe suite
 
 Sandbox attack-probe suites are common; probes against the **approval layer** are not. `probes.py` runs seven attacks against the approval itself, against the real gate and executor, and prints a measured scoreboard:
