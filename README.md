@@ -90,6 +90,11 @@ string `currency` and `target` are recorded; other calls emit no record.
 Use one gate instance per records file; two live gates writing to the same
 file produce an invalid log.
 
+### CI conformance
+
+CI checks emitted records with the Harbor conformance action. This certifies
+record format only, not gate quality.
+
 ## The approval-layer probe suite
 
 Sandbox attack-probe suites are common; probes against the **approval layer** are not. `probes.py` runs seven attacks against the approval itself, against the real gate and executor, and prints a measured scoreboard:

@@ -1,0 +1,21 @@
+name: Harbor record conformance
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Harbor signing dependency
+        run: python -m pip install cryptography
+      - uses: Snedz/harbor-range/conformance@v1
+        with:
+          emitter: python harbor_conformance_emitter.py
+          output: harbor-records.json
