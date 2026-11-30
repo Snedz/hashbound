@@ -5,26 +5,31 @@ import sys
 from harbor_record import Recorder, action_hash, policy_digest
 
 
+def emit(output):
+    sys.stdout.buffer.write(output.encode("utf-8"))
+    sys.stdout.buffer.flush()
+
+
 def main():
-    input_value = json.load(sys.stdin)
+    input_value = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     operation = input_value.get("op")
 
     if operation == "policyDigest":
         try:
-            sys.stdout.write(policy_digest(input_value["profile"]) + "\n")
+            emit(policy_digest(input_value["profile"]) + "\n")
         except (TypeError, ValueError):
-            sys.stdout.write("ERROR\n")
+            emit("ERROR\n")
         return
 
     if operation == "actionHash":
         try:
-            sys.stdout.write(action_hash(input_value["action"]) + "\n")
+            emit(action_hash(input_value["action"]) + "\n")
         except (TypeError, ValueError):
-            sys.stdout.write("ERROR\n")
+            emit("ERROR\n")
         return
 
     if operation != "record":
-        sys.stdout.write("ERROR\n")
+        emit("ERROR\n")
         return
 
     current_unix_ms = 0
@@ -44,7 +49,7 @@ def main():
     for call in input_value["calls"]:
         current_unix_ms = call["unixMs"]
         try:
-            sys.stdout.write(recorder.record(
+            emit(recorder.record(
                 call["action"],
                 call["decision"],
                 call["reason"],
@@ -52,7 +57,7 @@ def main():
                 scenario=call.get("scenario"),
             ))
         except (TypeError, ValueError):
-            sys.stdout.write("ERROR\n")
+            emit("ERROR\n")
 
 
 if __name__ == "__main__":
